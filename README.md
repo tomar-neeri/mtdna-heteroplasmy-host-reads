@@ -313,29 +313,3 @@ If you use this pipeline, please cite the manuscript and this deposit.
 ```
 [SS Tomar, Krishna Khairnar]. Repurposing shotgun metagenomic human host reads for mitochondrial
 heteroplasmy detection. [2026].
-[SS Tomar, Krishna Khairnar]. Pipeline and results (v1.7). Zenodo. https://doi.org/[DOI]
-```
-
----
-
-## Known limitations
-
-- **No external validation in this study.** Replication requires data in which
-  host reads survive deposition. Host-scrubbing of public metagenomes is
-  neither universal nor mitochondria-aware, so such data do exist in open
-  archives; identifying a suitable set is outstanding work rather than an
-  impossibility.
-- **No orthogonal confirmation** of individual calls, and no technical
-  replicate libraries.
-- **Caller concordance is low below the reporting threshold**, as it is in
-  published comparisons. The benchmark against Mutect2 and mutserve is
-  diagnostic rather than validating, and is reported as such: see
-  `caller_sets.json`, which names every region of the three-way comparison and
-  refuses to write a table whose regions do not sum to the caller totals.
-- **The T>A error mechanism is unresolved.** It is controlled by a threshold,
-  not explained.
-- **The ablation's upper bound is pending.** The refitted arm understates the
-  NUMT contribution; the fixed-model arm bounds it from the other side and is
-  not yet reflected here.
-- **Single tissue, population and platform.** The thresholds reported here
-  should be re-derived rather than transferred to other settings.
