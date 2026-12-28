@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 USER $MAMBA_USER
 
 # --- conda environment (pinned) --------------------------------------------
-COPY --chown=$MAMBA_USER:$MAMBA_USER envs/mtdna.yaml /tmp/mtdna.yaml
+COPY --chown=$MAMBA_USER:$MAMBA_USER code/mtdna.yaml /tmp/mtdna.yaml
 # patient downloads: a stalled mirror should retry, not abort the build
 ENV MAMBA_NO_LOW_SPEED_LIMIT=1 MAMBA_REMOTE_MAX_RETRIES=10
 RUN micromamba install -y -n base -f /tmp/mtdna.yaml \
@@ -45,8 +45,27 @@ ENV HAPLOCHECK=/opt/tools/haplocheck/haplocheck
 # --- reference: rCRS shipped in-image, hg38 mounted at runtime -------------
 # rCRS is 16.6 kb and immutable, so baking it in guarantees coordinates match.
 # hg38 is 3 GB and stays outside the image.
-COPY --chown=root:root refs/rCRS.fasta /opt/refs/rCRS.fasta
-RUN samtools faidx /opt/refs/rCRS.fasta \
+# Fetched at build time rather than shipped, so that the deposit carries no
+# redistributed sequence, and verified against the md5 recorded in
+# results/summary/versions.txt for the published run. A changed digest
+# fails the build rather than silently shifting every coordinate.
+ARG RCRS_URL=https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_012920.1&rettype=fasta&retmode=text
+# Left empty by default: the digest below is of the exact FILE used for the
+# published run, and a fresh NCBI fetch differs in its header and line
+# wrapping even when the sequence is identical. Set it to pin a known file:
+#   docker build --build-arg RCRS_MD5=0eac45d6f4b7582ce5c8beb1358b1fd1 ...
+# The sequence length is asserted unconditionally below, which is what
+# actually guarantees the coordinate system.
+ARG RCRS_MD5=
+USER root
+RUN mkdir -p /opt/refs \
+ && curl -fsSL "$RCRS_URL" -o /opt/refs/rCRS.fasta \
+ && printf '>chrM\n' > /opt/refs/rCRS.hdr \
+ && tail -n +2 /opt/refs/rCRS.fasta >> /opt/refs/rCRS.hdr \
+ && mv /opt/refs/rCRS.hdr /opt/refs/rCRS.fasta \
+ && md5sum /opt/refs/rCRS.fasta \
+ && { [ -z "$RCRS_MD5" ] || echo "$RCRS_MD5  /opt/refs/rCRS.fasta" | md5sum -c -; } \
+ && samtools faidx /opt/refs/rCRS.fasta \
  && bwa index /opt/refs/rCRS.fasta \
  && python3 -c "\
 from pathlib import Path; \
@@ -61,12 +80,15 @@ ENV RCRS=/opt/refs/rCRS.fasta
 ENV RCRS_SHIFTED=/opt/refs/rCRS_shifted.fasta
 
 # analysis scripts (pooled error model, calling, kraken filter)
-COPY --chown=root:root scripts/ /opt/scripts/
+COPY --chown=root:root code/ /opt/scripts/
 RUN chmod -R a+rX /opt/scripts \
- && test -f /opt/scripts/collect_variants.py \
- && test -f /opt/scripts/site_background.py \
- && test -f /opt/scripts/haplogroup.py \
- && test -f /opt/scripts/lineage_matrix.py
+ && for f in collect_variants.py site_background.py haplogroup.py \
+             lineage_matrix.py pooled_error_model.py call_heteroplasmy.py \
+             substitution_spectrum.py caller_benchmark.py make_figures.py \
+             rejected_call_background.py make_manifest.py; do \
+      test -f "/opt/scripts/$f" || { echo "missing $f" >&2; exit 1; }; \
+    done \
+ && python3 -m py_compile /opt/scripts/*.py
 
 # provenance — MUST run as root, before the USER switch, or /opt is unwritable
 RUN micromamba list -n base > /opt/package_versions.txt && chmod a+r /opt/package_versions.txt
@@ -75,7 +97,7 @@ USER $MAMBA_USER
 WORKDIR /work
 
 # version LAST: bumping it then rebuilds only this layer, not the conda env
-LABEL org.opencontainers.image.version="1.5.1"
+LABEL org.opencontainers.image.version="1.9.0"
 
 ENTRYPOINT ["/usr/local/bin/_entrypoint.sh"]
 CMD ["snakemake", "--help"]

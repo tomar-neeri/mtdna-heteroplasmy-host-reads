@@ -1,9 +1,10 @@
 # Mitochondrial heteroplasmy from shotgun metagenomic host reads
 
-Pipeline and results for *Repurposing Shotgun Metagenomic Human Host Reads for
-Mitochondrial Heteroplasmy Detection*.
+Pipeline and results for *Mitochondrial heteroplasmy and haplogroup inference
+from shotgun metagenomic host reads: error model, detection limits and
+reference-tree constraints*.
 
-- **Version:** v1.7 (NUMT ablation added; see *Version history*)
+- **Version:** v1.9 (base-quality floor separated from trimming; see *Version history*)
 - **Contact:** Siddharth Singh Tomar
 - **Licence:** MIT for `code/`, CC BY 4.0 for `results/` and `figures/`
 - **Related manuscript:** [add DOI or "in preparation" on release]
@@ -136,6 +137,11 @@ MANIFEST.tsv            path, size and SHA-256 for every file
 | `collect_variants.py` | gene, codon and amino-acid annotation; gnomAD status |
 | `kraken_filter.py` | taxonomic read filtering |
 | `plot_haplogroups.py` | draws Figure 3c–e |
+| `substitution_spectrum.py` | substitution spectrum, threshold sweep with Ti/Tv intervals, detection limit |
+| `caller_benchmark.py` | reduces all three callers to one definition; concordance sets and per-caller sweeps |
+| `rejected_call_background.py` | background evidence for calls other callers made and this pipeline did not |
+| `make_figures.py` | draws Figure 5 and Figure S2 from the tables above |
+| `make_manifest.py` | path, size and SHA-256 for every deposited file |
 | `numt_ablation.py` | reruns the cohort without competitive realignment and compares arms |
 | `cohort.sh`, `manage.sh`, `run_container.sh` | run and maintenance wrappers |
 | `rerun_haplogroups.sh` | applies the v1.6 haplogroup fix to existing outputs |
@@ -151,6 +157,11 @@ MANIFEST.tsv            path, size and SHA-256 for every file
 | `numt_ablation_comparison.tsv` | cohort, region and 500 bp window comparison of the two arms |
 | `refit/error_model.json` | error model refitted on unfiltered alignments |
 | `versions.txt` | tool versions and reference checksums for this run |
+| `error_model_table.tsv` | per-class error rates, ordered by rate |
+| `threshold_sweep.tsv` | calls, Ti/Tv with exact binomial intervals, T>A count per threshold |
+| `detection_limit.json` | statistical limit, T>A ceiling, selected threshold and the criterion |
+| `caller_summary.tsv`, `caller_threshold.tsv`, `caller_concordance.tsv`, `caller_sets.json` | caller benchmark (only when `run_benchmark: true`) |
+| `rejected_call_background.tsv` | per-call background for the other callers' calls above the threshold |
 
 Per-participant tables are **not** included in this deposit. That covers
 per-sample haplogroups, marker bases, annotated variant calls, coverage and
@@ -203,6 +214,58 @@ These cost time to diagnose and are documented in the code:
 ---
 
 ## Version history
+
+**v1.9** — the pileup base-quality floor is separated from the trimming threshold.
+
+`min_baseq` previously set both fastp's trimming threshold and the pileup floor.
+Raising it to test sensitivity therefore also trimmed harder, changing which
+reads survived, which recruited, and every alignment downstream. The two are now
+`min_baseq` (fastp) and `pileup_baseq` (pileups), so the floor can be changed
+with every alignment reused.
+
+`pileup_baseq` is declared as a rule `params` rather than interpolated from
+config into the shell string, because Snakemake compares declared params when
+deciding what to re-run; interpolated config values are invisible to it and the
+old arrangement would have left stale outputs in place.
+
+`rule coverage` also now passes `-q {params.bq}` to `samtools depth`. It
+previously filtered on mapping quality alone, so the depth behind the
+statistical detection limit was not filtered the same way the calling was.
+Depth figures will shift slightly on a re-run; this is a correction, not a
+change of method.
+
+Added `run_bq_sensitivity.sh` and `compare_bq.py` for the BQ>=30 comparison.
+
+**v1.8** — detection limit, caller benchmark and figures moved into the workflow.
+
+The substitution spectrum, threshold sweep, caller comparison and both figures
+were previously produced outside the pipeline. They are now rules, so a figure
+and the table it illustrates are regenerated together and cannot drift apart.
+
+Three things changed in substance rather than in packaging.
+
+**Ti/Tv is reported with an interval.** Above the reporting threshold the call
+counts are small enough that one variant moves the ratio by several tenths.
+Every Ti/Tv figure now carries exact binomial intervals and the retained-call
+count, and the reporting threshold is selected as the lowest whose interval
+covers the gnomAD expectation rather than by eye from a plateau.
+
+**The threshold is no longer selected on the T>A maximum.** Selecting it there
+and then reporting that T>A vanishes above it assumes what it sets out to show.
+The T>A ceiling is now reported as an observation only.
+
+**The concordance sets are named and checked.** A three-way comparison has
+seven regions, and counts from one are easy to quote while describing another.
+`caller_sets.json` names every region and asserts that the regions sum to each
+caller's total before writing. It also separates two counts that are not
+interchangeable: calls a caller itself made above the threshold, and calls at
+sites where any caller reached it.
+
+The container build was also corrected: it previously copied from `envs/`,
+`scripts/` and `refs/`, none of which exist in this repository, so
+`docker build -f code/Dockerfile .` failed at the first layer. It now copies
+from `code/` and fetches the rCRS at build time with the sequence length
+asserted.
 
 **v1.7** — NUMT ablation.
 
@@ -264,9 +327,11 @@ heteroplasmy detection. [2026].
   impossibility.
 - **No orthogonal confirmation** of individual calls, and no technical
   replicate libraries.
-- **No benchmark** against mutserve or Mutect2's mitochondrial mode. Reported
-  inter-caller concordance for heteroplasmic variants is low, so such a
-  comparison would be diagnostic rather than validating.
+- **Caller concordance is low below the reporting threshold**, as it is in
+  published comparisons. The benchmark against Mutect2 and mutserve is
+  diagnostic rather than validating, and is reported as such: see
+  `caller_sets.json`, which names every region of the three-way comparison and
+  refuses to write a table whose regions do not sum to the caller totals.
 - **The T>A error mechanism is unresolved.** It is controlled by a threshold,
   not explained.
 - **The ablation's upper bound is pending.** The refitted arm understates the

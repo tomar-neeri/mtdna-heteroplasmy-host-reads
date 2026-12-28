@@ -54,7 +54,17 @@ rule all:
         f"{OUT}/summary/variant_recurrence.tsv",
         expand(f"{OUT}/chrM/{{sample}}.chrM.bam", sample=SAMPLES),
         expand(f"{OUT}/calls/{{sample}}.calls.tsv", sample=SAMPLES),
-        ([f"{OUT}/summary/pass2b_stats.tsv"] if RUN_2B else [])
+        f"{OUT}/summary/threshold_sweep.tsv",
+        f"{OUT}/summary/error_model_table.tsv",
+        f"{OUT}/summary/detection_limit.json",
+        config.get("figure_dir", "figures") + "/Figure5_detection_limit.pdf",
+        ([f"{OUT}/summary/pass2b_stats.tsv"] if RUN_2B else []),
+        ([f"{OUT}/summary/caller_summary.tsv",
+          f"{OUT}/summary/caller_threshold.tsv",
+          f"{OUT}/summary/caller_concordance.tsv",
+          f"{OUT}/summary/caller_sets.json",
+          f"{OUT}/summary/rejected_call_background.tsv"]
+         if config.get("run_benchmark", False) else [])
 
 
 # --- 1. trimming -----------------------------------------------------------
@@ -245,9 +255,11 @@ if RUN_2B:
 rule coverage:
     input:  f"{OUT}/chrM/{{sample}}.chrM.bam"
     output: f"{OUT}/qc/{{sample}}.coverage.tsv"
+    params:
+        bq = config["pileup_baseq"]
     shell:
         """
-        samtools depth -a -Q {config[min_mapq]} {input} \
+        samtools depth -a -q {params.bq} -Q {config[min_mapq]} {input} \
           | awk -v s={wildcards.sample} -v L={MTLEN} 'BEGIN{{OFS="\\t"}}
               {{t+=$3; n++
                 if($3==0)z++
@@ -267,12 +279,14 @@ rule error_model:
     input:  expand(f"{OUT}/chrM/{{sample}}.chrM.bam", sample=SAMPLES)
     output: f"{OUT}/summary/error_model.json"
     log:    f"{OUT}/logs/error_model.log"
+    params:
+        bq = config["pileup_baseq"]
     shell:
         """
         python3 /opt/scripts/pooled_error_model.py \
             --bams {input} --ref {config[rcrs]} --out {output} \
             --contig {CONTIG} --min-depth {config[min_depth_call]} \
-            --min-baseq {config[min_baseq]} --min-mapq {config[min_mapq]} 2> {log}
+            --min-baseq {params.bq} --min-mapq {config[min_mapq]} 2> {log}
         """
 
 
@@ -289,12 +303,14 @@ rule site_background:
     input:  expand(f"{OUT}/chrM/{{sample}}.chrM.bam", sample=SAMPLES)
     output: f"{OUT}/summary/site_background.tsv"
     log:    f"{OUT}/logs/site_background.log"
+    params:
+        bq = config["pileup_baseq"]
     shell:
         """
         python3 /opt/scripts/site_background.py \
             --bams {input} --ref {config[rcrs]} --out {output} \
             --contig {CONTIG} --min-depth {config[min_depth_call]} \
-            --min-baseq {config[min_baseq]} --min-mapq {config[min_mapq]} \
+            --min-baseq {params.bq} --min-mapq {config[min_mapq]} \
             --detect-vaf {config[vaf_floor]} 2>&1 | tee {log}
         """
 
@@ -309,6 +325,8 @@ rule call_heteroplasmy:
         calls   = f"{OUT}/calls/{{sample}}.calls.tsv",
         summary = f"{OUT}/calls/{{sample}}.summary.json"
     log: f"{OUT}/logs/{{sample}}.call.log"
+    params:
+        bq = config["pileup_baseq"]
     shell:
         """
         python3 /opt/scripts/call_heteroplasmy.py \
@@ -317,7 +335,7 @@ rule call_heteroplasmy:
             --min-loo-samples {config[min_loo_samples]} \
             --out {output.calls} --summary {output.summary} \
             --contig {CONTIG} --min-depth {config[min_depth_call]} \
-            --min-baseq {config[min_baseq]} --min-mapq {config[min_mapq]} \
+            --min-baseq {params.bq} --min-mapq {config[min_mapq]} \
             --min-alt-reads {config[min_alt_reads]} \
             --vaf-floor {config[vaf_floor]} \
             --vaf-homoplasmy {config[vaf_homoplasmy]} \
@@ -393,12 +411,14 @@ rule haplogroup:
         markers = f"{OUT}/summary/haplogroup_markers.tsv",
         flags   = f"{OUT}/summary/heteroplasmy_lineage_flags.tsv"
     log: f"{OUT}/logs/haplogroup.log"
+    params:
+        bq = config["pileup_baseq"]
     shell:
         """
         python3 /opt/scripts/haplogroup.py \
             --calls {OUT}/calls --bams {input.bams} --out-dir {OUT}/summary \
             --contig {CONTIG} \
-            --min-baseq {config[min_baseq]} --min-mapq {config[min_mapq]} \
+            --min-baseq {params.bq} --min-mapq {config[min_mapq]} \
             --min-depth-call {config[min_depth_call]} \
             --vaf-homoplasmy {config[vaf_homoplasmy]} 2>&1 | tee {log}
         """
@@ -486,4 +506,159 @@ rule versions:
           cat "{params.cfg}"
         }} > {output}
         [ -s {output} ] || {{ echo "versions.txt is empty" >&2; exit 1; }}
+        """
+
+
+# ===========================================================================
+# 9. detection limit, caller benchmark and figures
+#
+# Everything below runs on the cohort tables rather than on alignments, so it
+# is cheap to re-run and is where the manuscript's numbers come from. Keeping
+# it in the workflow rather than in a notebook is deliberate: a figure and the
+# table it illustrates then cannot drift apart between revisions.
+# ===========================================================================
+
+RUN_BENCHMARK = config.get("run_benchmark", False)
+FIGDIR = config.get("figure_dir", "figures")
+
+# Positions drawn as flagged in Figure 5 in addition to lineage positions.
+# m.3106 sits beside the rCRS m.3107 placeholder; see config.yaml.
+FLAG_POS = ",".join(str(p) for p in config.get("flag_positions", []))
+
+
+# --- 9a. substitution spectrum and threshold sweep -------------------------
+rule substitution_spectrum:
+    input:
+        calls    = f"{OUT}/summary/variants_annotated.tsv",
+        model    = f"{OUT}/summary/error_model.json",
+        coverage = f"{OUT}/summary/coverage_metrics.tsv"
+    output:
+        sweep  = f"{OUT}/summary/threshold_sweep.tsv",
+        table  = f"{OUT}/summary/error_model_table.tsv",
+        limits = f"{OUT}/summary/detection_limit.json"
+    log: f"{OUT}/logs/substitution_spectrum.log"
+    params:
+        gnomad = ("--gnomad " + config["gnomad_mt_table"]
+                  if config.get("gnomad_mt_table") else ""),
+        thr    = ",".join(str(t) for t in config.get("sweep_thresholds", [1, 2, 3, 5, 7, 10]))
+    shell:
+        """
+        python3 /opt/scripts/substitution_spectrum.py \
+            --calls {input.calls} --model {input.model} \
+            --coverage {input.coverage} \
+            {params.gnomad} \
+            --thresholds {params.thr} \
+            --min-alt-reads {config[min_alt_reads]} \
+            --outdir {OUT}/summary 2>&1 | tee {log}
+        """
+
+
+# --- 9b. caller benchmark (OPTIONAL; needs GATK and mutserve) --------------
+# Off by default: neither tool ships in the analysis container, and the
+# comparison is diagnostic rather than part of the primary call set.
+rule mutect2:
+    input:  bam = f"{OUT}/chrM/{{sample}}.chrM.bam"
+    output: vcf = f"{OUT}/benchmark/mutect2/{{sample}}.mutect2.vcf.gz"
+    log:    f"{OUT}/logs/{{sample}}.mutect2.log"
+    shell:
+        """
+        gatk Mutect2 -R {config[rcrs]} -I {input.bam} -L {CONTIG} \
+            --mitochondria-mode true -O {output.vcf}.raw.vcf.gz 2> {log}
+        gatk FilterMutectCalls -R {config[rcrs]} \
+            -V {output.vcf}.raw.vcf.gz -O {output.vcf} --mitochondria-mode true 2>> {log}
+        """
+
+rule mutserve:
+    input:  bam = f"{OUT}/chrM/{{sample}}.chrM.bam"
+    output: txt = f"{OUT}/benchmark/mutserve/{{sample}}.mutserve.txt"
+    log:    f"{OUT}/logs/{{sample}}.mutserve.log"
+    shell:
+        """
+        mutserve call --reference {config[rcrs]} --level {config[vaf_floor]} \
+            --output {output.txt} {input.bam} 2>&1 | tee {log}
+        """
+
+rule caller_benchmark:
+    input:
+        pipeline = f"{OUT}/summary/variants_annotated.tsv",
+        m2 = expand(f"{OUT}/benchmark/mutect2/{{sample}}.mutect2.vcf.gz", sample=SAMPLES),
+        ms = expand(f"{OUT}/benchmark/mutserve/{{sample}}.mutserve.txt", sample=SAMPLES)
+    output:
+        summary     = f"{OUT}/summary/caller_summary.tsv",
+        sweep       = f"{OUT}/summary/caller_threshold.tsv",
+        concordance = f"{OUT}/summary/caller_concordance.tsv",
+        sets        = f"{OUT}/summary/caller_sets.json"
+    log: f"{OUT}/logs/caller_benchmark.log"
+    params:
+        mask = ",".join(f"{lo}-{hi}" for lo, hi in config.get("mask_regions", [])),
+        excl = ",".join(str(p) for p in config.get("benchmark_exclude_positions", [3107])),
+        thr  = config.get("reporting_threshold_pct", 5.0)
+    shell:
+        """
+        python3 /opt/scripts/caller_benchmark.py \
+            --pipeline {input.pipeline} --mutect2 {input.m2} --mutserve {input.ms} \
+            --contig {CONTIG} --min-depth {config[min_depth_call]} \
+            --mask-regions {params.mask} --exclude-positions {params.excl} \
+            --threshold {params.thr} --outdir {OUT}/summary 2>&1 | tee {log}
+        """
+
+rule rejected_call_background:
+    input:
+        pipeline = f"{OUT}/summary/variants_annotated.tsv",
+        bg       = f"{OUT}/summary/site_background.tsv",
+        hom      = f"{OUT}/summary/homoplasmic_variants.tsv",
+        m2 = expand(f"{OUT}/benchmark/mutect2/{{sample}}.mutect2.vcf.gz", sample=SAMPLES),
+        ms = expand(f"{OUT}/benchmark/mutserve/{{sample}}.mutserve.txt", sample=SAMPLES)
+    output: f"{OUT}/summary/rejected_call_background.tsv"
+    log:    f"{OUT}/logs/rejected_call_background.log"
+    params:
+        thr = config.get("reporting_threshold_pct", 5.0),
+        bq  = config["pileup_baseq"]
+    shell:
+        """
+        python3 /opt/scripts/rejected_call_background.py \
+            --pipeline {input.pipeline} --site-background {input.bg} \
+            --homoplasmic {input.hom} --mutect2 {input.m2} --mutserve {input.ms} \
+            --contig {CONTIG} --threshold {params.thr} \
+            --min-depth {config[min_depth_call]} --min-baseq {params.bq} \
+            --out {output} 2>&1 | tee {log}
+        """
+
+
+# --- 9c. figures -----------------------------------------------------------
+rule figures:
+    input:
+        calls  = f"{OUT}/summary/variants_annotated.tsv",
+        sweep  = f"{OUT}/summary/threshold_sweep.tsv",
+        limits = f"{OUT}/summary/detection_limit.json",
+        extra  = ([f"{OUT}/summary/caller_threshold.tsv",
+                   f"{OUT}/summary/caller_sets.json"] if RUN_BENCHMARK else [])
+    output:
+        f"{FIGDIR}/Figure5_detection_limit.pdf"
+    log: f"{OUT}/logs/figures.log"
+    params:
+        caller = (lambda w, input: f"--caller-sweep {input.extra[0]} --caller-sets {input.extra[1]}"
+                  if RUN_BENCHMARK else ""),
+        flags  = FLAG_POS
+    shell:
+        """
+        python3 /opt/scripts/make_figures.py \
+            --calls {input.calls} --sweep {input.sweep} --limits {input.limits} \
+            {params.caller} --flag-positions "{params.flags}" \
+            --outdir {FIGDIR} 2>&1 | tee {log}
+        """
+
+
+# --- 9d. deposit manifest --------------------------------------------------
+rule manifest:
+    input:
+        f"{OUT}/summary/threshold_sweep.tsv",
+        f"{OUT}/summary/versions.txt",
+        f"{FIGDIR}/Figure5_detection_limit.pdf"
+    output: "MANIFEST.tsv"
+    shell:
+        """
+        python3 /opt/scripts/make_manifest.py --root . --out {output} \
+            --include code results figures supplementary \
+            --exclude .git __pycache__
         """

@@ -26,7 +26,19 @@ chrm_contig: "chrM"
 
 # --- filters ---------------------------------------------------------------
 min_mapq:        30
-min_baseq:       20
+min_baseq:       20     # fastp trimming threshold ONLY (see pileup_baseq)
+
+# Base-quality floor applied when reading pileups: the error model, the panel
+# of normals, calling, haplogroup typing and the caller benchmark.
+#
+# Kept SEPARATE from min_baseq on purpose. They were one key, which meant that
+# raising the pileup floor also made fastp trim harder, changing which reads
+# survived, which reads recruited and therefore every alignment. A base-quality
+# sensitivity analysis run that way conflates two interventions and cannot be
+# interpreted, and it forces a full re-run from FASTQ.
+#
+# With the keys split, changing pileup_baseq reuses every BAM.
+pileup_baseq:    20
 min_depth_call:  50     # minimum position depth to attempt a call
 threads:   4          # memory scales with this; 4 fits a 13 GB cap
 
@@ -90,3 +102,40 @@ mask_regions:
 gnomad_mt_table: "/refs/gnomad_mt.tsv"
 mitomap_table:   ""          # optional; MITOMAP has no clean programmatic export
 common_af:       0.001       # AF above which a call is a known polymorphism
+
+# --- detection limit and reporting threshold -------------------------------
+# The reporting threshold is SELECTED by substitution_spectrum.py as the lowest
+# sweep threshold whose exact binomial Ti/Tv interval covers the gnomAD
+# expectation. The value below is used by the benchmark and figures for
+# labelling; it must match the selected value in detection_limit.json, and the
+# workflow prints both so a mismatch is visible.
+reporting_threshold_pct: 5.0
+sweep_thresholds: [1, 2, 3, 5, 7, 10]
+
+# --- caller benchmark ------------------------------------------------------
+# OFF by default: GATK and mutserve are not in the analysis container, and the
+# comparison is diagnostic rather than part of the primary call set.
+run_benchmark: false
+
+# Positions dropped for EVERY caller in the benchmark, so that no caller is
+# given a filter the others do not get. m.3107 is the rCRS placeholder: the
+# reference carries an N there and no caller can report a meaningful base.
+benchmark_exclude_positions: [3107]
+
+# Pooled background at or below this counts as "no support" when explaining a
+# call this pipeline did not make (rejected_call_background.tsv).
+no_support_pct: 0.13
+
+# --- figures ---------------------------------------------------------------
+figure_dir: "figures"
+
+# Positions drawn as flagged in Figure 5, in addition to lineage positions.
+#
+# m.3106 is adjacent to the m.3107 placeholder and is NOT removed by any filter
+# in the primary pipeline: mask_regions covers only the two poly-C tracts, and
+# benchmark_exclude_positions applies to the benchmark alone. The NUMT ablation
+# shows m.3106C>A reaching ~40% allele fraction in unrealigned data, so a call
+# there warrants being shown as flagged rather than silently included in a
+# maximum. Add 3106 to mask_regions instead if it should be removed outright --
+# that changes the call count, so it is left as an explicit decision.
+flag_positions: [3106]

@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+message: "If you use this pipeline or its results, please cite both the software and the manuscript."
+title: "Mitochondrial heteroplasmy and haplogroup inference from shotgun metagenomic host reads: pipeline and results"
+abstract: >-
+  Snakemake workflow and cohort-level results for recovering mitochondrial
+  genomes, assigning haplogroups and calling heteroplasmy from the host reads
+  that shotgun metagenomic pipelines discard. Includes competitive realignment
+  against GRCh38 for NUMT removal, a pooled substitution-specific beta-binomial
+  error model with a leave-one-out panel of normals, an allele-fraction
+  detection limit selected on the substitution spectrum, and a benchmark
+  against Mutect2 and mutserve.
+type: software
+version: 1.9.0
+license: MIT
+repository-code: "https://github.com/tomar-neeri/mtdna-heteroplasmy-host-reads"
+doi: 10.5281/zenodo.23034211
+authors:
+  - family-names: Tomar
+    given-names: Siddharth Singh
+    affiliation: "CSIR-National Environmental Engineering Research Institute (CSIR-NEERI), Nagpur, India"
+  - family-names: Khairnar
+    given-names: Krishna
+    affiliation: "CSIR-National Environmental Engineering Research Institute (CSIR-NEERI), Nagpur, India"
+keywords:
+  - mitochondrial DNA
+  - heteroplasmy
+  - NUMT
+  - beta-binomial error model
+  - variant calling
+  - shotgun metagenomics
+  - haplogroup
+references:
+  - type: article
+    title: "Mitochondrial heteroplasmy and haplogroup inference from shotgun metagenomic host reads: error model, detection limits and reference-tree constraints"
+    authors:
+      - family-names: Tomar
+        given-names: Siddharth Singh
+      - family-names: Khairnar
+        given-names: Krishna
+    year: 2026
+    notes: "Update with the journal, volume and DOI on acceptance."
